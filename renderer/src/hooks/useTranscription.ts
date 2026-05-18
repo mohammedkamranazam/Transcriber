@@ -28,6 +28,7 @@ export function useTranscription() {
         model:           settings.model,
         beam_size:       settings.beam_size,
         noise_reduction: settings.noise_reduction,
+        language_mode:   settings.language_mode,
         domain:          settings.domain,
         diarize:         settings.diarize,
         llm_correction:  settings.llm_correction,

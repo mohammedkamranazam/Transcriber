@@ -65,6 +65,7 @@ const DEFAULT_SETTINGS: Settings = {
   model:           "large-v3",
   beam_size:       5,
   noise_reduction: "standard",
+  language_mode:   "auto",
   urdu_script:     "nastaliq",
   domain:          "general_multilingual",
   normalize_audio: true,

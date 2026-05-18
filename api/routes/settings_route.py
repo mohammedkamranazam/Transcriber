@@ -14,6 +14,7 @@ _DEFAULTS: dict = {
     "model":           "large-v3",
     "beam_size":       5,
     "noise_reduction": "standard",
+    "language_mode":   "auto",
     "urdu_script":     "nastaliq",
     "domain":          "islamic_lecture",
     "normalize_audio": True,

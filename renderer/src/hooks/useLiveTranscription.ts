@@ -159,6 +159,7 @@ export function useLiveTranscription() {
         model:           settings.model,
         beam_size:       settings.beam_size,
         noise_reduction: "off",
+        language_mode:   settings.language_mode,
         domain:          settings.domain,
         llm_correction:  settings.llm_correction,
       }));

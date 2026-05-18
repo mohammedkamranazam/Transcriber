@@ -104,6 +104,17 @@ def _seg_to_out(seg) -> SegmentOut:
     )
 
 
+def _apply_language_lock(segs: list, language_mode: str) -> list:
+    """Force final segment labels to the requested language when not in auto mode."""
+    if language_mode == "auto":
+        return segs
+    for seg in segs:
+        seg.language = language_mode
+        if language_mode != "ar":
+            seg.sub_type = None
+    return segs
+
+
 # ── File transcription ────────────────────────────────────────────────────────
 
 @router.post("/transcribe/file", response_model=JobOut)
@@ -135,7 +146,7 @@ async def get_job_segments(job_id: str):
 def _run_file_job(job_id: str, req: TranscribeFileRequest):
     """Synchronous pipeline — runs in a thread pool via FastAPI BackgroundTasks."""
     try:
-        from src.config import AppConfig, ModelSize, NoiseReductionMode
+        from src.config import AppConfig, ModelSize, NoiseReductionMode, TranscriptionLanguage
         from src.audio.file_loader import FileLoader, AudioLoadError
         from src.audio.preprocessor import AudioPreprocessor
         from src.audio.vad import VADSegmenter
@@ -151,10 +162,11 @@ def _run_file_job(job_id: str, req: TranscribeFileRequest):
         cfg.transcription.model_size = ModelSize(req.model)
         cfg.transcription.beam_size  = req.beam_size
         cfg.transcription.best_of    = req.beam_size
+        cfg.transcription.language   = TranscriptionLanguage(req.language_mode)
         cfg.audio.noise_reduction    = NoiseReductionMode(req.noise_reduction)
         cfg.domain_context           = req.domain
 
-        logger.info(f"[job {job_id[:8]}] Starting pipeline: model={req.model}, beam={req.beam_size}, domain={req.domain}, llm={req.llm_correction}")
+        logger.info(f"[job {job_id[:8]}] Starting pipeline: model={req.model}, beam={req.beam_size}, language={req.language_mode}, domain={req.domain}, llm={req.llm_correction}")
 
         # 1. Load
         logger.info(f"[job {job_id[:8]}] Step 1/6: Loading audio from {req.file_path!r}")
@@ -192,6 +204,7 @@ def _run_file_job(job_id: str, req: TranscribeFileRequest):
         # 5. Post-process
         logger.info(f"[job {job_id[:8]}] Step 5/6: Post-processing (language normalisation, Quran snap)…")
         segs = PostProcessor().process(raw)
+        segs = _apply_language_lock(segs, req.language_mode)
         logger.info(f"[job {job_id[:8]}] Post-process done: {len(segs)} segment(s)")
 
         # 5.5. Optional speaker diarization (file mode only)
@@ -267,6 +280,7 @@ async def _ws_file(ws: WebSocket, init_msg: dict):
     model     = init_msg.get("model", "large-v3")
     beam_size = init_msg.get("beam_size", 5)
     noise_nr  = init_msg.get("noise_reduction", "standard")
+    language_mode = init_msg.get("language_mode", "auto")
     domain    = init_msg.get("domain", "islamic_lecture")
     diarize        = bool(init_msg.get("diarize", False))
     llm_correction = bool(init_msg.get("llm_correction", False))
@@ -278,7 +292,7 @@ async def _ws_file(ws: WebSocket, init_msg: dict):
 
     def _pipeline():
         try:
-            from src.config import AppConfig, ModelSize, NoiseReductionMode
+            from src.config import AppConfig, ModelSize, NoiseReductionMode, TranscriptionLanguage
             from src.audio.file_loader import FileLoader
             from src.audio.preprocessor import AudioPreprocessor
             from src.audio.vad import VADSegmenter
@@ -291,6 +305,7 @@ async def _ws_file(ws: WebSocket, init_msg: dict):
             cfg.transcription.model_size = ModelSize(model)
             cfg.transcription.beam_size  = beam_size
             cfg.transcription.best_of    = beam_size
+            cfg.transcription.language   = TranscriptionLanguage(language_mode)
             cfg.audio.noise_reduction    = NoiseReductionMode(noise_nr)
 
             audio, sr = FileLoader().load(file_path)
@@ -316,6 +331,7 @@ async def _ws_file(ws: WebSocket, init_msg: dict):
             segments = engine.transcribe(audio, speech_segs, sr=sr,
                                          progress_callback=_progress_cb)
             processed = processor.process(segments)
+            processed = _apply_language_lock(processed, language_mode)
 
             if diarize:
                 diarizer = SpeakerDiarizer()
@@ -397,6 +413,7 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
     model_name  = init_msg.get("model",     "large-v3")
     noise_nr    = init_msg.get("noise_reduction", "off")
     domain      = init_msg.get("domain",    "islamic_lecture")
+    language_mode = init_msg.get("language_mode", "auto")
     beam_size   = int(init_msg.get("beam_size", 5))
     llm_correction = bool(init_msg.get("llm_correction", False))
 
@@ -407,11 +424,12 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
     def _load_pipeline():
         import platform as _platform
         from src.transcription.engine import _is_mlx_available
-        from src.config import LanguageDetectionMode, ModelSize
+        from src.config import LanguageDetectionMode, ModelSize, TranscriptionLanguage
 
         cfg = AppConfig()
         cfg.audio.noise_reduction = NoiseReductionMode(noise_nr)
         cfg.llm.enabled = llm_correction
+        cfg.transcription.language = TranscriptionLanguage(language_mode)
 
         # Live-mode Whisper thresholds — permissive to avoid dropping real mic speech.
         cfg.transcription.no_speech_threshold         = 0.7
@@ -471,7 +489,7 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
 
     logger.info(
         f"[live] Loading pipeline: model={model_name}, beam={beam_size}, "
-        f"domain={domain}, noise={noise_nr}, llm={llm_correction}"
+        f"language={language_mode}, domain={domain}, noise={noise_nr}, llm={llm_correction}"
     )
     with ThreadPoolExecutor(max_workers=1) as _load_pool:
         preprocessor, vad, engine, postprocessor, llm_config = await loop.run_in_executor(_load_pool, _load_pipeline)
@@ -569,6 +587,7 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
             raw = engine.transcribe(audio16k, speech_span, sr=TARGET_SR,
                                     prior_language=_last_lang[0])
             processed = postprocessor.process(raw)
+            processed = _apply_language_lock(processed, language_mode)
             if processed:
                 logger.info(
                     f"[live] Window result: "

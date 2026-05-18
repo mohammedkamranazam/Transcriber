@@ -50,6 +50,13 @@ const NOISE_OPTS = [
   { id: "aggressive", label: "Aggressive (DeepFilterNet)" },
 ];
 
+const LANGUAGE_OPTS = [
+  { id: "auto", label: "Auto detect" },
+  { id: "en",   label: "English only" },
+  { id: "ar",   label: "Arabic only" },
+  { id: "ur",   label: "Urdu only" },
+];
+
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
     <p className="text-[11px] font-semibold uppercase tracking-widest text-slate-600 mt-4 mb-2 first:mt-0">
@@ -276,6 +283,16 @@ export function SettingsPanel() {
               </div>
 
               <SectionTitle>Language</SectionTitle>
+              <label className="text-xs text-slate-500 block mb-1">Recognition language</label>
+              <Select
+                title="Recognition language"
+                value={settings.language_mode}
+                onChange={(v) => patch("language_mode", v)}
+                options={LANGUAGE_OPTS}
+              />
+              <p className="text-[11px] text-slate-600 mt-1 mb-3">
+                Auto keeps the current multilingual detection. A locked language forces Whisper to decode only that language.
+              </p>
               <label className="text-xs text-slate-500 block mb-1">Urdu output script</label>
               <div className="flex gap-2">
                 {["nastaliq", "roman"].map((s) => (

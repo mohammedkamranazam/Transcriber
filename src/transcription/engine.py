@@ -289,13 +289,15 @@ class TranscriptionEngine:
         Arabic words as phonetic English approximations.
         """
         cfg = self.config
+        forced_language = None if cfg.language.value == "auto" else cfg.language.value
         use_multilingual = (
             cfg.language_detection_mode == LanguageDetectionMode.SEGMENT
+            and forced_language is None
         )
         current_prompt = self._prompt.get_prompt()
 
         # ── Option A: Arabic/Urdu language-lock ──────────────────────────
-        lang_probs = self._detect_language(chunk)
+        lang_probs = {} if forced_language else self._detect_language(chunk)
         ar_prob    = lang_probs.get("ar", 0.0)
         ur_prob    = lang_probs.get("ur", 0.0)
         en_prob    = lang_probs.get("en", 0.0)
@@ -314,8 +316,10 @@ class TranscriptionEngine:
         ar_script_bonus = sum(lang_probs.get(l, 0.0) for l in _ARABIC_SCRIPT_LANGS)
         ar_prob_eff = ar_prob + ar_script_bonus
 
-        lock_lang: str | None = None
-        if ar_prob_eff >= ar_thresh and ar_prob_eff > en_prob * ratio_thresh:
+        lock_lang: str | None = forced_language
+        if forced_language:
+            logger.info(f"    Language locked by setting: lang='{forced_language}'")
+        elif ar_prob_eff >= ar_thresh and ar_prob_eff > en_prob * ratio_thresh:
             lock_lang = "ar"
             logger.info(
                 f"    [A] Arabic detected (ar={ar_prob:.2f}+script={ar_script_bonus:.2f} "

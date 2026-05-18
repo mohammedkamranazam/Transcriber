@@ -40,6 +40,7 @@ export interface Settings {
   model:           string;
   beam_size:       number;
   noise_reduction: "off" | "standard" | "aggressive";
+  language_mode:   "auto" | "en" | "ar" | "ur";
   urdu_script:     "roman" | "nastaliq";
   domain:          string;
   normalize_audio: boolean;

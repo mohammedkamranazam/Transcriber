@@ -52,6 +52,13 @@ class LanguageDetectionMode(str, Enum):
     SEGMENT = "segment"  # multilingual=True — re-detects per Whisper segment (file mode)
 
 
+class TranscriptionLanguage(str, Enum):
+    AUTO    = "auto"
+    ENGLISH = "en"
+    ARABIC  = "ar"
+    URDU    = "ur"
+
+
 # ── Sub-configs ───────────────────────────────────────────────────────────────
 
 @dataclass
@@ -91,6 +98,7 @@ class TranscriptionConfig:
     condition_on_previous_text:    bool         = True
     word_timestamps:               bool         = True
     language_detection_mode:       LanguageDetectionMode = LanguageDetectionMode.SEGMENT
+    language:                      TranscriptionLanguage = TranscriptionLanguage.AUTO
     # Confidence-triggered retry (file mode only — disabled for live)
     confidence_retry_enabled:      bool         = True
     confidence_retry_threshold:    float        = 0.45

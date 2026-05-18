@@ -65,6 +65,7 @@ class TranscribeFileRequest(BaseModel):
     model:     str = Field("large-v3", description="Whisper model size")
     beam_size: int = Field(5, ge=1, le=20)
     noise_reduction: str = Field("standard", description="off | standard | aggressive")
+    language_mode: str = Field("auto", description="auto | en | ar | ur")
     domain:    str = Field("islamic_lecture")
     llm_correction: bool = Field(False, description="Run optional LLM post-correction pass")
     diarize:   bool = Field(False, description="Run speaker diarization (requires pyannote.audio)")
@@ -76,6 +77,7 @@ class SettingsIn(BaseModel):
     model:           str   = "large-v3"
     beam_size:       int   = 5
     noise_reduction: str   = "standard"
+    language_mode:   str   = "auto"
     urdu_script:     str   = "nastaliq"
     domain:          str   = "islamic_lecture"
     normalize_audio: bool  = True

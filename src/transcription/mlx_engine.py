@@ -332,8 +332,10 @@ class MLXEngine:
     ) -> Iterator[Segment]:
         cfg = self.config
 
+        forced_language = None if cfg.language.value == "auto" else cfg.language.value
+
         # ── Step 1: detect language before committing to a decoding mode ─────
-        lang_probs = self._get_language_probs(chunk)
+        lang_probs = {} if forced_language else self._get_language_probs(chunk)
         top_langs = sorted(lang_probs.items(), key=lambda x: -x[1])[:3]
         logger.debug(f"    [MLX] lang_probs top-3: {top_langs}")
 
@@ -359,8 +361,10 @@ class MLXEngine:
         ar_script_bonus = sum(lang_probs.get(l, 0.0) for l in _ARABIC_SCRIPT_LANGS)
         ar_prob_eff = ar_prob + ar_script_bonus
 
-        lock_lang: str | None = None
-        if ar_prob_eff >= ar_thresh and ar_prob_eff > en_prob * ratio_thresh:
+        lock_lang: str | None = forced_language
+        if forced_language:
+            logger.info(f"    [MLX] Language locked by setting: lang='{forced_language}'")
+        elif ar_prob_eff >= ar_thresh and ar_prob_eff > en_prob * ratio_thresh:
             lock_lang = "ar"
             logger.info(
                 f"    [MLX] Arabic detected (ar={ar_prob:.2f}+script={ar_script_bonus:.2f} "

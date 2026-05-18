@@ -59,12 +59,14 @@ export interface TranscribeFileOpts {
   model?:          string;
   beam_size?:      number;
   noise_reduction?: string;
+  language_mode?:  string;
   domain?:         string;
 }
 
 export const transcribeFile = (opts: TranscribeFileOpts) =>
   post<Job>("/api/transcribe/file", { model: "large-v3", beam_size: 5,
-                                       noise_reduction: "standard", domain: "islamic_lecture",
+                                       noise_reduction: "standard", language_mode: "auto",
+                                       domain: "islamic_lecture",
                                        ...opts });
 
 export const pollJob     = (id: string) => get<Job>(`/api/jobs/${id}`);
