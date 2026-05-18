@@ -294,7 +294,7 @@ export function SettingsPanel() {
                 ))}
               </div>
 
-              <SectionTitle>Advanced (File Mode)</SectionTitle>
+              <SectionTitle>Advanced</SectionTitle>
               <Toggle
                 value={settings.diarize}
                 onChange={(v) => patch("diarize", v)}
@@ -309,7 +309,7 @@ export function SettingsPanel() {
                 label="LLM correction (Ollama)"
               />
               <p className="text-[11px] text-slate-600 mt-1">
-                Fixes contextual ASR errors using a local Ollama model (qwen2.5:7b). Starts automatically with the app.
+                Fixes contextual ASR errors using a local Ollama model (qwen2.5:7b). File mode corrects after transcription; live mode corrects after recording stops.
               </p>
               <OllamaStatusBadge status={ollamaStatus} />
 

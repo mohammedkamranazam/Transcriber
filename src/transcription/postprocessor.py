@@ -59,6 +59,18 @@ _HADITH_INFORMAL_RE = re.compile(
     re.UNICODE,
 )
 
+# Hadith/athar-like phrases common in Islamic lectures.  These are not Quran
+# even when MLX emits diacritics, so classify them before Quran heuristics.
+_ATHAR_MARKERS_RE = re.compile(
+    r"(إن\s+هذا\s+علم\s+الدين|ان\s+هذا\s+علم\s+الدين"
+    r"|فانظر\s+(?:عمن|عن\s+من)\s+تأخذون\s+دينكم"
+    r"|يحقرون\s+الصلاة\s+عند\s+صلاتهم|احقرون\s+صلاتكم\s+عند\s+صلاتهم"
+    r"|أطاعوا\s+العلم|اضاعوا\s+العلم|أضاعوا\s+العلم"
+    r"|فخرجوا\s+على\s+أم[ةت]?\s+محمد|فخرجوا\s+على\s+ام[ةت]?\s+محمد"
+    r"|بأسيافهم|باسيافهم|الخوارج|خوارج)",
+    re.UNICODE,
+)
+
 # Bismillah (both with and without full tashkeel, and with alef variants)
 _BISMILLAH_RE = re.compile(
     r"(بِسْمِ\s*اللَّهِ|بسم\s*الله|بِسۡمِ\s*ٱللَّهِ)",
@@ -126,6 +138,14 @@ class PostProcessor:
                     seg.language = "ar"
                 else:
                     seg.language = "en"
+            elif seg.language == "ar":
+                arabic_chars = sum(1 for c in seg.text if "؀" <= c <= "ۿ")
+                latin_chars  = sum(1 for c in seg.text if c.isascii() and c.isalpha())
+                latin_words = len(_LATIN_RE.findall(seg.text))
+                alpha_total = arabic_chars + latin_chars
+                arabic_ratio = arabic_chars / alpha_total if alpha_total else 0.0
+                if latin_chars > arabic_chars or (latin_words >= 2 and arabic_ratio < 0.65):
+                    seg.language = "en"
 
             if seg.language == "en":
                 seg.text = _process_english(seg.text)
@@ -170,35 +190,56 @@ def _detect_arabic_sub_type(seg: Segment) -> None:
     text_norm = text.translate(_ALEF_MAP)  # normalise alef for matching
 
     # ── Hadith: formal isnad OR informal opening ──────────────────────────
-    if _HADITH_ISNAD_RE.search(text) or _HADITH_INFORMAL_RE.search(text_norm):
+    if (_HADITH_ISNAD_RE.search(text)
+            or _HADITH_INFORMAL_RE.search(text_norm)
+            or _ATHAR_MARKERS_RE.search(text_norm)):
         seg.sub_type = "hadith"
         logger.info(f"[post] sub_type=hadith: {text[:60]!r}")
         return
 
-    # ── Quran: bismillah OR muqattaat OR dense tashkeel ───────────────────
-    if (_BISMILLAH_RE.search(text_norm)
-            or _QURAN_MARKERS_RE.search(text)
-            or _has_quranic_profile(text)):
+    # ── Quran: require an explicit marker or a successful corpus snap. Dense
+    # tashkeel alone is not enough in lectures because Hadith/athar quotations
+    # are also often emitted with diacritics by Whisper.
+    if _BISMILLAH_RE.search(text_norm) or _QURAN_MARKERS_RE.search(text):
         seg.sub_type = "quran"
         logger.info(f"[post] sub_type=quran detected: {text[:60]!r}")
         _try_quran_snap(seg)
+        return
+
+    if _has_quranic_profile(text):
+        canonical = _find_quran_snap(text)
+        if canonical:
+            seg.sub_type = "quran"
+            logger.info(f"[post] sub_type=quran detected by corpus: {text[:60]!r}")
+            if canonical != seg.text:
+                logger.info(
+                    f"[post] Quran snap:\n"
+                    f"  from: {seg.text[:80]!r}\n"
+                    f"    to: {canonical[:80]!r}"
+                )
+                seg.text = canonical
 
 
 def _try_quran_snap(seg: Segment) -> None:
     """Replace segment text with canonical verse if a high-confidence match is found."""
+    canonical = _find_quran_snap(seg.text)
+    if canonical and canonical != seg.text:
+        logger.info(
+            f"[post] Quran snap:\n"
+            f"  from: {seg.text[:80]!r}\n"
+            f"    to: {canonical[:80]!r}"
+        )
+        seg.text = canonical
+    elif not canonical:
+        logger.debug(f"[post] Quran snap: no match for {seg.text[:60]!r}")
+
+
+def _find_quran_snap(text: str) -> str | None:
+    """Return canonical Quran text if the corpus matcher finds a high-confidence match."""
     try:
-        canonical = get_matcher().snap(seg.text)
-        if canonical and canonical != seg.text:
-            logger.info(
-                f"[post] Quran snap:\n"
-                f"  from: {seg.text[:80]!r}\n"
-                f"    to: {canonical[:80]!r}"
-            )
-            seg.text = canonical
-        elif not canonical:
-            logger.debug(f"[post] Quran snap: no match for {seg.text[:60]!r}")
+        return get_matcher().snap(text)
     except Exception:
-        pass  # snap is best-effort, never break the pipeline
+        return None  # snap is best-effort, never break the pipeline
 
 
 def _has_quranic_profile(text: str) -> bool:

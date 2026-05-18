@@ -113,6 +113,13 @@ class LLMCorrector:
         for seg in segments:
             if seg.id in corrections and corrections[seg.id].strip():
                 corrected_text = corrections[seg.id].strip()
+                if not self._is_safe_correction(seg.text, corrected_text):
+                    logger.info(
+                        f"[LLM] Rejected unsafe correction for {seg.id}: "
+                        f"{seg.text!r} → {corrected_text!r}"
+                    )
+                    result.append(seg)
+                    continue
                 if corrected_text != seg.text:
                     logger.info(
                         f"[LLM] [{seg.language.upper()} conf={seg.confidence:.2f}] "
@@ -120,16 +127,7 @@ class LLMCorrector:
                         f"      → {corrected_text!r}"
                     )
                     changed += 1
-                seg = Segment(
-                    start_ms=seg.start_ms,
-                    end_ms=seg.end_ms,
-                    text=corrected_text,
-                    language=seg.language,
-                    sub_type=seg.sub_type,
-                    confidence=seg.confidence,
-                    speaker=seg.speaker,
-                    words=seg.words,
-                )
+                seg = self._with_corrected_text(seg, corrected_text)
             result.append(seg)
 
         logger.info(
@@ -148,6 +146,52 @@ class LLMCorrector:
             return False
         if len(seg.text.strip().split()) < 3:
             return False
+        return True
+
+    def _with_corrected_text(self, seg: Segment, text: str) -> Segment:
+        return Segment(
+            id=seg.id,
+            start_ms=seg.start_ms,
+            end_ms=seg.end_ms,
+            text=text,
+            language=seg.language,
+            sub_type=seg.sub_type,
+            confidence=seg.confidence,
+            words=seg.words,
+            speaker=seg.speaker,
+            is_edited=seg.is_edited,
+            original_text=seg.original_text or seg.text,
+        )
+
+    @staticmethod
+    def _has_arabic(text: str) -> bool:
+        return any("؀" <= c <= "ۿ" or "ݐ" <= c <= "ݿ" for c in text)
+
+    @staticmethod
+    def _numbers(text: str) -> list[str]:
+        import re
+        return re.findall(r"\d+(?:[.,:/-]\d+)*", text)
+
+    def _is_safe_correction(self, original: str, corrected: str) -> bool:
+        """Guard against LLM rewrites masquerading as ASR corrections."""
+        corrected = corrected.strip()
+        if not corrected:
+            return False
+
+        # English/Urdu correction must not introduce or remove Arabic script.
+        if self._has_arabic(original) != self._has_arabic(corrected):
+            return False
+
+        if self._numbers(original) != self._numbers(corrected):
+            return False
+
+        orig_words = original.split()
+        corr_words = corrected.split()
+        if orig_words and corr_words:
+            ratio = len(corr_words) / len(orig_words)
+            if ratio < 0.5 or ratio > 1.7:
+                return False
+
         return True
 
     def _correct_batch(

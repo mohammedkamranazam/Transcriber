@@ -382,6 +382,7 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
     from src.audio.preprocessor import AudioPreprocessor
     from src.audio.vad import VADSegmenter
     from src.transcription.engine import build_engine
+    from src.transcription.llm_corrector import LLMCorrector
     from src.transcription.postprocessor import PostProcessor
     from concurrent.futures import ThreadPoolExecutor
     import librosa
@@ -397,6 +398,7 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
     noise_nr    = init_msg.get("noise_reduction", "off")
     domain      = init_msg.get("domain",    "islamic_lecture")
     beam_size   = int(init_msg.get("beam_size", 5))
+    llm_correction = bool(init_msg.get("llm_correction", False))
 
     loop = asyncio.get_event_loop()
     _log_handler = _attach_ws_logger(ws, loop)
@@ -409,6 +411,7 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
 
         cfg = AppConfig()
         cfg.audio.noise_reduction = NoiseReductionMode(noise_nr)
+        cfg.llm.enabled = llm_correction
 
         # Live-mode Whisper thresholds — permissive to avoid dropping real mic speech.
         cfg.transcription.no_speech_threshold         = 0.7
@@ -430,14 +433,15 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
         cfg.transcription.language_detection_mode = LanguageDetectionMode.CHUNK
 
         # Model selection strategy:
-        #   Apple Silicon (MLX): large-v3 runs in real-time via Neural Engine.
-        #     Honor the user's model choice; cap beam at 5 to keep latency ≤ window.
+        #   Apple Silicon (MLX): honor the user's model and beam choice for
+        #     accuracy mode. MLX uses best_of rather than true beam search, but
+        #     preserving the requested value prevents silent downgrades like
+        #     "large-v3 beam=10" becoming "turbo beam=3".
         #   CPU (CTranslate2): large-v3 takes 30-60s per 4s window — force turbo.
         on_mlx = _is_mlx_available()
         if on_mlx:
-            # Honor user model; clamp beam to [3, 5] for real-time safety
             live_model = model_name
-            live_beam  = max(3, min(5, beam_size))
+            live_beam  = max(1, min(10, beam_size))
         else:
             # CPU: large-v3-turbo + beam=3 is the only usable configuration
             live_model = "large-v3-turbo"
@@ -446,6 +450,9 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
         cfg.transcription.model_size = ModelSize(live_model)
         cfg.transcription.beam_size  = live_beam
         cfg.transcription.best_of    = live_beam
+        if on_mlx and (live_model == "large-v3" or live_beam >= 8):
+            cfg.transcription.confidence_retry_enabled = True
+            cfg.transcription.confidence_retry_beam = max(10, live_beam)
 
         pre  = AudioPreprocessor(cfg.audio)
         v    = VADSegmenter(cfg.vad)
@@ -460,12 +467,22 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
             f"[live] Pipeline loaded: {hw}, Whisper={live_model} beam={live_beam}, "
             f"user requested model={model_name} beam={beam_size}"
         )
-        return pre, v, eng, post
+        return pre, v, eng, post, cfg.llm
 
-    logger.info(f"[live] Loading pipeline: model={model_name}, beam={beam_size}, domain={domain}, noise={noise_nr}")
+    logger.info(
+        f"[live] Loading pipeline: model={model_name}, beam={beam_size}, "
+        f"domain={domain}, noise={noise_nr}, llm={llm_correction}"
+    )
     with ThreadPoolExecutor(max_workers=1) as _load_pool:
-        preprocessor, vad, engine, postprocessor = await loop.run_in_executor(_load_pool, _load_pipeline)
+        preprocessor, vad, engine, postprocessor, llm_config = await loop.run_in_executor(_load_pool, _load_pipeline)
     logger.info("[live] Pipeline ready — waiting for audio chunks")
+
+    llm_corrector = LLMCorrector()
+    if llm_config.enabled:
+        logger.info(
+            f"[live LLM] Final correction pass enabled: model={llm_config.model}. "
+            "Qwen/Ollama will run only after stop."
+        )
 
     await ws.send_json({"type": "status", "payload": {"message": "ready"}})
 
@@ -497,7 +514,7 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
         n_norm  = [w.lower().strip(".,!?;:") for w in n_words]
         c_stripped = [w.strip(".,!?;:") for w in c_words]
         max_check = min(15, len(c_words), len(n_words))
-        for length in range(max_check, 1, -1):
+        for length in range(max_check, 3, -1):
             if c_stripped[-length:] == n_norm[:length]:
                 tail = n_words[length:]
                 if tail:
@@ -609,6 +626,60 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
         session_new_samples: int = 0
 
         last_emitted: list[str] = []   # [text] of last emitted segment, for revision detection
+        live_segments: list = []       # emitted segments, revised after stop if LLM is enabled
+
+        async def _send_segment(seg) -> None:
+            live_segments.append(seg)
+            try:
+                await ws.send_json({"type": "segment",
+                                    "payload": _seg_to_out(seg).model_dump()})
+            except Exception:
+                pass
+
+        async def _run_final_llm_pass() -> None:
+            if not llm_config.enabled or not live_segments:
+                return
+
+            logger.info(
+                f"[live LLM] Stop-time correction pass: {len(live_segments)} segment(s) via {llm_config.model}"
+            )
+            try:
+                await ws.send_json({"type": "status", "payload": {"message": "llm_correction"}})
+            except Exception:
+                pass
+
+            original_by_id = {seg.id: seg for seg in live_segments}
+            corrected_segments = await loop.run_in_executor(
+                llm_pool,
+                llm_corrector.correct_segments,
+                list(live_segments),
+                llm_config,
+            )
+
+            revisions = 0
+            for corrected in corrected_segments:
+                original = original_by_id.get(corrected.id)
+                if original is None:
+                    continue
+                if corrected.text.strip() == original.text.strip():
+                    continue
+
+                for idx, existing in enumerate(live_segments):
+                    if existing.id == corrected.id:
+                        live_segments[idx] = corrected
+                        break
+
+                payload = _seg_to_out(corrected).model_dump()
+                payload["is_revision"] = True
+                try:
+                    await ws.send_json({"type": "segment", "payload": payload})
+                    revisions += 1
+                except Exception:
+                    pass
+
+            logger.info(
+                f"[live LLM] Stop-time correction complete: {revisions} revision(s) sent"
+            )
 
         async def _emit_window(audio: np.ndarray, window_offset_ms: float = 0.0) -> None:
             nonlocal committed_text
@@ -653,15 +724,11 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
                 committed_text = (committed_text + " " + new_part).strip()
                 last_emitted[:] = [new_part]
                 logger.info(f"[live] Emitting: {new_part[:80]!r}")
-                try:
-                    await ws.send_json({"type": "segment",
-                                        "payload": _seg_to_out(ref_seg).model_dump()})
-                except Exception:
-                    pass
+                await _send_segment(ref_seg)
             else:
                 logger.info(f"[live] All output was duplicate of committed text, skipping")
 
-        with ThreadPoolExecutor(max_workers=1) as transcribe_pool:
+        with ThreadPoolExecutor(max_workers=1) as transcribe_pool, ThreadPoolExecutor(max_workers=1) as llm_pool:
             while True:
                 chunk = await audio_q.get()
                 is_final = chunk is None
@@ -741,6 +808,8 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
                         except Exception:
                             pass
                         await _emit_window(repass_audio, repass_offset_ms)
+
+                    await _run_final_llm_pass()
 
                     try:
                         await ws.send_json({"type": "progress",

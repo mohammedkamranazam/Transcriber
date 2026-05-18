@@ -101,7 +101,6 @@ export function useLiveTranscription() {
       if (event.type === "segment") {
         const raw = event.payload as Partial<Segment> & { text?: string; is_revision?: boolean };
         if (raw.text?.trim()) {
-          appendLive(raw.text.trim()); // legacy fallback for ExportModal liveOnly
           const seg: Segment = {
             id:         raw.id         ?? `live-${Date.now()}-${Math.random()}`,
             start_ms:   raw.start_ms   ?? 0,
@@ -116,6 +115,7 @@ export function useLiveTranscription() {
           if (raw.is_revision) {
             reviseLiveSegment(seg.id, seg);
           } else {
+            appendLive(raw.text.trim()); // legacy fallback for ExportModal liveOnly
             addLiveSegment(seg);
           }
         }
@@ -160,6 +160,7 @@ export function useLiveTranscription() {
         beam_size:       settings.beam_size,
         noise_reduction: "off",
         domain:          settings.domain,
+        llm_correction:  settings.llm_correction,
       }));
     };
 

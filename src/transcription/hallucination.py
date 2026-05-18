@@ -51,6 +51,18 @@ _BAD_PATTERNS: tuple[str, ...] = (
     "common phrases and hadith",
     "quranic verses and hadith",
     "narrations appear frequently",
+    # Prompt leakage seen in live Islamic lecture mode.  "أهل الرحيم" is not a
+    # meaningful target phrase here; it appears when the Arabic seed leaks and
+    # Whisper loops on الرحمن الرحيم-like tokens.
+    "أهل الرحيم",
+    "اهل الرحيم",
+    "بسم الله الرحمن الرحيم. أهل",
+    "بسم الله الرحمن الرحيم. اهل",
+    "صلى الله عليه وسلم. أهل",
+    "صلى الله عليه وسلم. اهل",
+    # Unsafe phonetic hallucination observed when Arabic speech is decoded as
+    # English.  Keep this narrow so legitimate discussion is not broadly censored.
+    "they became niggas",
 )
 
 # ── Dhikr patterns — conditional: only filter when no_speech_prob is high ────
@@ -110,6 +122,19 @@ def _has_phrase_loop(text: str, min_reps: int = _LOOP_MIN_REPETITIONS) -> bool:
     return False
 
 
+def _has_arabic_prompt_leak(text: str) -> bool:
+    """Detect repeated Arabic seed fragments that should never be emitted."""
+    # Handle Arabic punctuation/spacing variants before token loop checks.
+    compact = re.sub(r"[\s.،]+", " ", text.strip())
+    if compact.count("أهل الرحيم") >= 1 or compact.count("اهل الرحيم") >= 1:
+        return True
+    if compact.count("بسم الله الرحمن الرحيم") >= 2:
+        return True
+    if compact.count("صلى الله عليه وسلم") >= 3 and len(compact.split()) <= 20:
+        return True
+    return False
+
+
 # ── Public API ────────────────────────────────────────────────────────────────
 
 def is_hallucination(
@@ -150,6 +175,9 @@ def is_hallucination(
 
     if _BAD_PATTERNS_RE.search(stripped):
         return True, "known_pattern"
+
+    if _has_arabic_prompt_leak(stripped):
+        return True, "prompt_leak"
 
     # Dhikr repetition: only filter when Whisper itself doubts speech presence
     if no_speech_prob >= _DHIKR_NO_SPEECH_THRESHOLD and _DHIKR_RE.search(stripped):

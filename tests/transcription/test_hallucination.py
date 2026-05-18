@@ -45,13 +45,12 @@ class TestIsHallucination:
 
     def test_low_log_prob(self):
         hall, reason = _check("some text", logp=-2.0)
-        assert hall
-        assert reason == "low_logprob"
+        assert not hall
 
     def test_high_compression_ratio(self):
         hall, reason = _check("some text", comp=3.0)
         assert hall
-        assert reason == "high_compression"
+        assert reason == "high_compression_loop"
 
     def test_known_pattern_thank_you(self):
         hall, reason = _check("Thank you for watching")
@@ -85,6 +84,16 @@ class TestIsHallucination:
     def test_case_insensitive_pattern(self):
         hall, _ = _check("THANK YOU FOR WATCHING")
         assert hall
+
+    def test_arabic_prompt_leak_pattern(self):
+        hall, reason = _check("أهل الرحيم. أهل الرحيم. أهل الرحيم.", comp=1.2)
+        assert hall
+        assert reason in {"known_pattern", "prompt_leak"}
+
+    def test_unsafe_phonetic_hallucination(self):
+        hall, reason = _check("They became niggas.", comp=1.2)
+        assert hall
+        assert reason == "known_pattern"
 
 
 # ── is_repetition ─────────────────────────────────────────────────────────────

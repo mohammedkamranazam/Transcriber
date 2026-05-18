@@ -69,6 +69,24 @@ class TestArabic:
         s = _process_one(text, "ar")
         assert s.sub_type is None
 
+    def test_athar_not_marked_as_quran(self):
+        text = "إن هذا علم الدين فانظر عمن تأخذون دينكم"
+        s = _process_one(text, "ar")
+        assert s.sub_type == "hadith"
+
+    def test_khawarij_quote_not_marked_as_quran(self):
+        text = "يحقرون الصلاة عند صلاتهم"
+        s = _process_one(text, "ar")
+        assert s.sub_type == "hadith"
+
+    def test_malay_language_reclassified_as_arabic(self):
+        s = _process_one("عالم أمتي محمد صلى الله عليه وسلم", "ms")
+        assert s.language == "ar"
+
+    def test_arabic_label_with_mostly_latin_text_reclassified_as_english(self):
+        s = _process_one("Hazard. Clumsy. فخرجوا على أمتي محبوب", "ar")
+        assert s.language == "en"
+
 
 # ── Urdu / Hindi remapping ────────────────────────────────────────────────────
 
