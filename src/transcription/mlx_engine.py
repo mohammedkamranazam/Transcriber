@@ -216,13 +216,15 @@ class MLXEngine:
         base = self._prompt.get_prompt()
 
         if language == "ar":
-            # Arabic-first prompt: Arabic seed + compact English anchor
+            # Arabic-first prompt: isolated terms only, no sentence fragments.
+            # Sentence fragments (like "أهل الرأي والنصوص") can be completed by
+            # Whisper when it doesn't find matching audio, producing hallucinated
+            # prefix tokens that corrupt the first word of the real output.
+            # Short isolated phrases ending in full-stop cannot be "continued".
             arabic_seed = (
                 "بسم الله الرحمن الرحيم. "
-                "أهل الرأي والنصوص. "
                 "الحمد لله. سبحان الله. الله أكبر. "
-                "صلى الله عليه وسلم. "
-                "إياكم وأهل الرأي. فضلوا وأضلوا. "
+                "صلى الله عليه وسلم. رحمه الله. "
             )
             # Trim base to leave room for Arabic seed within 400-char budget
             base_budget = max(0, 400 - len(arabic_seed))

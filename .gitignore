@@ -5,3 +5,4 @@ dist/
 build/
 out/
 assets/icon-1024.png
+node_modules
