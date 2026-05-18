@@ -327,8 +327,8 @@ class TranscriptionEngine:
         if lock_lang == "ar":
             arabic_seed = (
                 "بسم الله الرحمن الرحيم. "
-                "أهل الرأي والنصوص. "
-                "الحمد لله. سبحان الله. صلى الله عليه وسلم. "
+                "الحمد لله. سبحان الله. الله أكبر. "
+                "صلى الله عليه وسلم. رحمه الله. "
             )
             budget = max(0, 400 - len(arabic_seed))
             current_prompt = arabic_seed + current_prompt[:budget]
