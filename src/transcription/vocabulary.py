@@ -127,6 +127,23 @@ _SCHOLARLY_TERMS: list[str] = [
     "Sahih", "Hasan", "Daif", "Mawdu",
     "Mursal", "Muttasil",
     "Narrator", "Muhaddith", "Imam",
+    # Worship & devotion — frequently misheard in lectures
+    "Ibadah", "Ibaadah", "ibadah",    # worship — was "Abdullah" or silent
+    "Ilm", "ilm",                      # knowledge — was "Ilm" / "elm" / "elm"
+    "Ikhlas", "ikhlas",                # sincerity — was "a class" / "iclass"
+    "Tawbah", "tawbah",
+    "Yani", "yani",                    # Arabic filler "i.e." — common in code-switch
+    # Scholars & historical figures — commonly butchered in transcription
+    "Ibn Abi Hatim", "Ibn Abi Haatim", "Ibn Abi Hatim al-Razi",
+    "Ibn Hazm", "Ibn Taymiyyah", "Ibn al-Qayyim", "Ibn Kathir",
+    "Imam Malik", "Imam Abu Hanifa", "Imam Shafii", "Imam Ahmad",
+    "Imam Nawawi", "Imam Bukhari", "Imam Muslim",
+    "Imam Dar al-Hijrah", "Dar al-Hijrah",   # epithet of Imam Malik
+    "Ibn Qayyim", "Ibn Rajab", "Ibn Hajar",
+    "Al-Albani", "Al-Uthaymin", "Ibn Baz",
+    # Concepts commonly misheard
+    "Rahimahullah", "Rahimahullahu Taala",
+    "Rahimahu Allah", "Rahimahu Llah",
     # Sufism / spirituality
     "Dhikr", "Wird", "Muraqaba",
     "Niyyah", "Intention",
@@ -257,6 +274,28 @@ _ARABIC_TERMS: list[str] = [
     "المجاهدة",
     "الراي",                # ra'y — was heard as "Russia"
     "الرأي",
+    # Worship & knowledge terms — misheard as unrelated English words
+    "العبادة",              # al-ibadah / worship — was "Abdullah"
+    "الإخلاص",              # al-ikhlas / sincerity — was "a class"
+    "العلم",                # al-ilm / knowledge — was "elm" or "alarm"
+    "ابتغوا",               # they sought — key verb in the Malik narration
+    "أضاعوا",               # they neglected — key verb in the Malik narration
+    "ابتغوا العبادة",        # "they sought worship" (Malik narration phrase)
+    "وأضاعوا العلم",         # "and neglected knowledge" (Malik narration phrase)
+    "يعني",                 # yani — Arabic filler "i.e."
+    # Scholars frequently mentioned in Islamic lectures
+    "ابن أبي حاتم",          # Ibn Abi Hatim
+    "ابن أبي حاتم الرازي",
+    "إمام دار الهجرة",       # Imam Dar al-Hijrah (epithet of Imam Malik)
+    "الإمام مالك",
+    "الإمام أحمد",
+    "الإمام الشافعي",
+    "الإمام أبو حنيفة",
+    "ابن تيمية",
+    "ابن القيم",
+    "ابن كثير",
+    "رحمه الله تعالى",       # rahimahullahu ta'ala — common honorific after scholars
+    "رحمه الله وتعالى",
 ]
 
 

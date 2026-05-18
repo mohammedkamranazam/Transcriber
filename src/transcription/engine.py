@@ -331,11 +331,7 @@ class TranscriptionEngine:
         # For Arabic-locked chunks, prepend Arabic seed to the prompt so the
         # decoder starts in Arabic token space (mirrors MLXEngine behaviour)
         if lock_lang == "ar":
-            arabic_seed = (
-                "بسم الله الرحمن الرحيم. "
-                "الحمد لله. سبحان الله. الله أكبر. "
-                "صلى الله عليه وسلم. رحمه الله. "
-            )
+            arabic_seed = "الحمد لله. صلى الله عليه وسلم. الله أكبر. "
             budget = max(0, 400 - len(arabic_seed))
             current_prompt = arabic_seed + current_prompt[:budget]
 

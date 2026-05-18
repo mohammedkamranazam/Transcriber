@@ -386,9 +386,11 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
     from concurrent.futures import ThreadPoolExecutor
     import librosa
 
-    WINDOW_S   = 4.0   # transcribe every 4 s of new audio
-    MAX_BUF_S  = 30.0
-    TARGET_SR  = 16_000
+    WINDOW_S      = 4.0    # transcribe every 4 s of new audio
+    CONTEXT_S     = 2.0    # rolling context carried into each window (was 1s)
+    MAX_BUF_S     = 60.0   # flush buffer: 60s max (up from 30s)
+    FLUSH_REPASS_S = 15.0  # on stop: re-transcribe last N seconds with full context
+    TARGET_SR     = 16_000
 
     client_sr   = int(init_msg.get("sr",    44100))
     model_name  = init_msg.get("model",     "large-v3")
@@ -401,50 +403,63 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
 
     # ── Load pipeline in thread so we don't block the event loop ──────────────
     def _load_pipeline():
+        import platform as _platform
+        from src.transcription.engine import _is_mlx_available
+        from src.config import LanguageDetectionMode, ModelSize
+
         cfg = AppConfig()
         cfg.audio.noise_reduction = NoiseReductionMode(noise_nr)
 
         # Live-mode Whisper thresholds — permissive to avoid dropping real mic speech.
-        # Mic audio scores lower than clean file audio; -1.5 still blocks true silence.
-        cfg.transcription.no_speech_threshold         = 0.7   # slightly above default — mic has more noise
-        cfg.transcription.log_prob_threshold          = -1.5  # lower than default — mic scores lower than file
-        cfg.transcription.compression_ratio_threshold = 2.8   # slightly relaxed for repeated dhikr
-        cfg.transcription.hallucination_silence_threshold = 0.0  # disable faster-whisper's internal VAD guard
-        cfg.transcription.condition_on_previous_text  = False  # prevent hallucination chains
-        cfg.transcription.temperature                 = [0.0]  # greedy — fastest
+        cfg.transcription.no_speech_threshold         = 0.7
+        cfg.transcription.log_prob_threshold          = -1.5
+        cfg.transcription.compression_ratio_threshold = 2.8
+        cfg.transcription.hallucination_silence_threshold = 0.0
+        cfg.transcription.condition_on_previous_text  = False
+        cfg.transcription.temperature                 = [0.0]
 
-        # VAD: for live mode, treat the entire window as one speech segment.
-        # Don't let VAD split a 4-5s window into tiny fragments — each fragment
-        # runs full Whisper language detection + beam search, multiplying cost.
-        # min_speech_ms=2000 means only one segment per window (nearly always).
-        cfg.vad.threshold       = 0.3   # sensitive — mic audio is quieter than file
-        cfg.vad.min_silence_ms  = 2000  # don't split on short pauses within a window
+        # VAD: merge window into one segment — avoids multiplying Whisper calls.
+        cfg.vad.threshold       = 0.3
+        cfg.vad.min_silence_ms  = 2000
         cfg.vad.speech_pad_ms   = 200
-        cfg.vad.min_speech_ms   = 500   # discard genuinely silent windows
+        cfg.vad.min_speech_ms   = 500
 
-        # Disable expensive features not needed for live mode
+        # Disable retry and word timestamps — not needed in live mode.
         cfg.transcription.confidence_retry_enabled = False
-        cfg.transcription.word_timestamps         = False   # saves ~30% inference time
-        from src.config import LanguageDetectionMode, ModelSize
+        cfg.transcription.word_timestamps         = False
         cfg.transcription.language_detection_mode = LanguageDetectionMode.CHUNK
 
-        # Force large-v3-turbo for live mode regardless of user selection.
-        # large-v3 takes 30-60s per 4s window on CPU — completely unusable.
-        # large-v3-turbo is 4-6x faster and close in accuracy for live use.
-        live_model = "large-v3-turbo"
+        # Model selection strategy:
+        #   Apple Silicon (MLX): large-v3 runs in real-time via Neural Engine.
+        #     Honor the user's model choice; cap beam at 5 to keep latency ≤ window.
+        #   CPU (CTranslate2): large-v3 takes 30-60s per 4s window — force turbo.
+        on_mlx = _is_mlx_available()
+        if on_mlx:
+            # Honor user model; clamp beam to [3, 5] for real-time safety
+            live_model = model_name
+            live_beam  = max(3, min(5, beam_size))
+        else:
+            # CPU: large-v3-turbo + beam=3 is the only usable configuration
+            live_model = "large-v3-turbo"
+            live_beam  = 3
+
         cfg.transcription.model_size = ModelSize(live_model)
-        cfg.transcription.beam_size  = 3   # greedy-like speed, still better than beam=1
-        cfg.transcription.best_of    = 3
+        cfg.transcription.beam_size  = live_beam
+        cfg.transcription.best_of    = live_beam
 
         pre  = AudioPreprocessor(cfg.audio)
         v    = VADSegmenter(cfg.vad)
-        v.segment(np.zeros(16_000, dtype=np.float32), 16_000)  # warm up VAD model now
+        v.segment(np.zeros(16_000, dtype=np.float32), 16_000)
         eng  = build_engine(cfg.transcription,
                             model_cache_dir=cfg.model_cache_dir,
                             domain=domain)
-        eng._ensure_model()   # load Whisper now, in the thread — not on the first window
+        eng._ensure_model()
         post = PostProcessor()
-        logger.info(f"[live] Pipeline loaded: VAD ready, Whisper={live_model} beam={cfg.transcription.beam_size}")
+        hw = "MLX/Apple Silicon" if on_mlx else "CPU/CTranslate2"
+        logger.info(
+            f"[live] Pipeline loaded: {hw}, Whisper={live_model} beam={live_beam}, "
+            f"user requested model={model_name} beam={beam_size}"
+        )
         return pre, v, eng, post
 
     logger.info(f"[live] Loading pipeline: model={model_name}, beam={beam_size}, domain={domain}, noise={noise_nr}")
@@ -457,9 +472,10 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
     # ── Shared state ──────────────────────────────────────────────────────────
     # Queue items: np.ndarray (16kHz PCM) | None (sentinel = stop)
     audio_q: asyncio.Queue = asyncio.Queue(maxsize=200)
-    window_samples  = int(WINDOW_S * TARGET_SR)          # 4s of new audio per window
-    max_buf_samples = int(MAX_BUF_S * TARGET_SR)         # 30s cap for flush buffer
-    context_samples = int(1.0 * TARGET_SR)               # 1s of previous audio kept for Whisper context
+    window_samples    = int(WINDOW_S * TARGET_SR)
+    max_buf_samples   = int(MAX_BUF_S * TARGET_SR)
+    context_samples   = int(CONTEXT_S * TARGET_SR)       # 2s context tail into each window
+    flush_repass_samp = int(FLUSH_REPASS_S * TARGET_SR)  # 15s re-pass window on stop
 
     # ── Deduplication helpers ─────────────────────────────────────────────────
     def _normalize(t: str) -> str:
@@ -685,33 +701,52 @@ async def _ws_live(ws: WebSocket, init_msg: dict):
                             if len(flush_buf) > max_buf_samples:
                                 flush_buf = flush_buf[-max_buf_samples:]
 
-                    # Any new_audio not yet transcribed — add to flush_buf
-                    # flush_buf already contains it (added above or in main loop)
-                    remaining_samples = len(flush_buf)
+                    # ── Pass 1: flush any truly untranscribed tail ──────────
+                    remaining_samples   = len(flush_buf)
                     already_transcribed = max(0, remaining_samples - len(new_audio))
-                    # Only flush what hasn't been transcribed yet
-                    untranscribed = flush_buf[already_transcribed:] if already_transcribed < remaining_samples else flush_buf
+                    untranscribed = (
+                        flush_buf[already_transcribed:]
+                        if already_transcribed < remaining_samples
+                        else flush_buf
+                    )
 
-                    logger.info(f"[live] Flush: {len(untranscribed)/TARGET_SR:.1f}s untranscribed audio")
-                    if len(untranscribed) >= TARGET_SR * 2:  # skip flush chunks < 2s — too short for reliable Whisper output
-                        chunk_size = max_buf_samples
+                    flush_offset_ms = (session_new_samples / TARGET_SR) * 1000.0
+                    logger.info(f"[live] Flush pass 1: {len(untranscribed)/TARGET_SR:.1f}s untranscribed audio")
+                    if len(untranscribed) >= TARGET_SR * 2:
+                        chunk_size   = max_buf_samples
                         total_chunks = max(1, (len(untranscribed) + chunk_size - 1) // chunk_size)
-                        flush_offset_ms = (session_new_samples / TARGET_SR) * 1000.0
                         for idx in range(total_chunks):
                             start = idx * chunk_size
                             end   = min(start + chunk_size, len(untranscribed))
                             try:
                                 await ws.send_json({"type": "progress",
-                                                    "payload": {"done": idx, "total": total_chunks}})
+                                                    "payload": {"done": idx, "total": total_chunks + 1}})
                             except Exception:
                                 pass
                             seg_offset = flush_offset_ms + (start / TARGET_SR) * 1000.0
                             await _emit_window(untranscribed[start:end], seg_offset)
+
+                    # ── Pass 2: re-transcribe last FLUSH_REPASS_S of all audio ─
+                    # Gives Whisper a wider context window to fix the final
+                    # sentences — especially useful for code-switched phrases
+                    # that were fragmented across 4s rolling windows.
+                    repass_audio = flush_buf[-flush_repass_samp:]
+                    repass_offset_ms = max(0.0, (len(flush_buf) - len(repass_audio)) / TARGET_SR * 1000.0)
+                    if len(repass_audio) >= TARGET_SR * 3:
+                        logger.info(f"[live] Flush pass 2 (repass): {len(repass_audio)/TARGET_SR:.1f}s with full context")
                         try:
                             await ws.send_json({"type": "progress",
-                                                "payload": {"done": total_chunks, "total": total_chunks}})
+                                                "payload": {"done": total_chunks if len(untranscribed) >= TARGET_SR * 2 else 0,
+                                                            "total": (total_chunks if len(untranscribed) >= TARGET_SR * 2 else 0) + 1}})
                         except Exception:
                             pass
+                        await _emit_window(repass_audio, repass_offset_ms)
+
+                    try:
+                        await ws.send_json({"type": "progress",
+                                            "payload": {"done": 1, "total": 1}})
+                    except Exception:
+                        pass
                     break
 
     # ── Run producer and consumer concurrently ────────────────────────────────

@@ -100,15 +100,32 @@ class PostProcessor:
     Designed to be re-used across sessions (stateless).
     """
 
+    # Languages allowed in output — anything else is reclassified by text content.
+    _ALLOWED = frozenset({"en", "ar", "ur"})
+    # Arabic-script languages that Whisper confuses with Arabic
+    _AR_SCRIPT = frozenset({"ms", "id", "jv", "su", "fa", "ps"})
+
     def process(self, segments: list[Segment]) -> list[Segment]:
         for seg in segments:
             seg.text = seg.text.strip()
             if not seg.text:
                 continue
 
-            # Remap Hindi → Urdu early so subsequent logic is correct
+            # ── Language normalisation ────────────────────────────────────────
+            # Remap Hindi → Urdu
             if seg.language == "hi":
                 seg.language = "ur"
+            # Reclassify Arabic-script lookalikes → ar
+            elif seg.language in self._AR_SCRIPT:
+                seg.language = "ar"
+            # Any other unsupported language: classify by text content
+            elif seg.language not in self._ALLOWED:
+                arabic_chars = sum(1 for c in seg.text if "؀" <= c <= "ۿ")
+                latin_chars  = sum(1 for c in seg.text if c.isascii() and c.isalpha())
+                if arabic_chars > latin_chars:
+                    seg.language = "ar"
+                else:
+                    seg.language = "en"
 
             if seg.language == "en":
                 seg.text = _process_english(seg.text)
