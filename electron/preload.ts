@@ -35,6 +35,22 @@ contextBridge.exposeInMainWorld("transcriber", {
   loadSession:  (): Promise<string | null>       => ipcRenderer.invoke("load-session"),
   /** Delete the saved session file. */
   clearSession: (): Promise<void>               => ipcRenderer.invoke("clear-session"),
+
+  /**
+   * Subscribe to Ollama lifecycle status events.
+   * cb receives { phase, message, pct? } each time the main process emits one.
+   * Returns an unsubscribe function.
+   */
+  /** Pull current Ollama status once (for initial mount). */
+  getOllamaStatus: (): Promise<{ phase: string; message: string; pct?: number }> =>
+    ipcRenderer.invoke("get-ollama-status"),
+
+  /** Subscribe to ongoing Ollama status push events. Returns unsubscribe fn. */
+  onOllamaStatus: (cb: (status: { phase: string; message: string; pct?: number }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: { phase: string; message: string; pct?: number }) => cb(status);
+    ipcRenderer.on("ollama-status", handler);
+    return () => ipcRenderer.off("ollama-status", handler);
+  },
 });
 
 // TypeScript declaration for window.transcriber (used in renderer)
@@ -51,6 +67,8 @@ declare global {
       saveSession:     (data: string) => Promise<void>;
       loadSession:     () => Promise<string | null>;
       clearSession:    () => Promise<void>;
+      getOllamaStatus: () => Promise<{ phase: string; message: string; pct?: number }>;
+      onOllamaStatus:  (cb: (status: { phase: string; message: string; pct?: number }) => void) => () => void;
     };
   }
 }

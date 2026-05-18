@@ -10,6 +10,8 @@ import argparse
 import logging
 import sys
 import threading
+import urllib.request
+import json as _json
 from pathlib import Path
 
 # Ensure src/ is importable when run from the project root
@@ -28,6 +30,13 @@ logger = logging.getLogger(__name__)
 
 # ── Background model pre-warm ─────────────────────────────────────────────────
 
+# Prewarm state — read by /health so the status bar can show readiness
+_prewarm_state: dict = {
+    "vad":     "loading",   # "loading" | "ready" | "error"
+    "whisper": "loading",
+}
+
+
 def _prewarm_models() -> None:
     """
     Load VAD and Whisper models into memory on startup.
@@ -37,19 +46,18 @@ def _prewarm_models() -> None:
     try:
         logger.info("[prewarm] Loading Silero VAD…")
         from src.audio.vad import VADSegmenter
-        from src.config import AppConfig, VADConfig
+        from src.config import AppConfig
         import numpy as np
         cfg = AppConfig()
         vad = VADSegmenter(cfg.vad)
-        # Feed one second of silence to trigger model download + JIT compile
         vad.segment(np.zeros(16_000, dtype=np.float32), sr=16_000)
+        _prewarm_state["vad"] = "ready"
         logger.info("[prewarm] Silero VAD ready.")
     except Exception as exc:
+        _prewarm_state["vad"] = "error"
         logger.warning(f"[prewarm] VAD pre-warm failed: {exc}")
 
     try:
-        # Prewarm large-v3-turbo — the model used for live transcription.
-        # large-v3 is only used for file jobs; it loads on demand there.
         logger.info("[prewarm] Loading Whisper large-v3-turbo (MLX on Apple Silicon, CTranslate2 elsewhere)…")
         from src.config import AppConfig, ModelSize
         from src.transcription.engine import build_engine
@@ -59,8 +67,10 @@ def _prewarm_models() -> None:
                                      model_cache_dir=cfg.model_cache_dir,
                                      domain="islamic_lecture")
         engine._ensure_model()
+        _prewarm_state["whisper"] = "ready"
         logger.info("[prewarm] Whisper large-v3-turbo ready.")
     except Exception as exc:
+        _prewarm_state["whisper"] = "error"
         logger.warning(f"[prewarm] Whisper pre-warm failed: {exc}")
 
 
@@ -87,7 +97,25 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "version": "0.1.0"}
+        ollama_status = "error"
+        qwen_status   = "error"
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2) as resp:
+                data = _json.loads(resp.read())
+                ollama_status = "ready"
+                models = [m.get("name", "") for m in data.get("models", [])]
+                qwen_status = "ready" if any(m.startswith("qwen2.5:7b") for m in models) else "missing"
+        except Exception:
+            pass
+
+        return {
+            "status":  "ok",
+            "version": "0.1.0",
+            "vad":     _prewarm_state["vad"],
+            "whisper": _prewarm_state["whisper"],
+            "ollama":  ollama_status,
+            "qwen":    qwen_status,
+        }
 
     @app.get("/api/prewarm")
     def prewarm():

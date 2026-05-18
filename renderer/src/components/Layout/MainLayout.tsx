@@ -6,6 +6,7 @@ import { TranscriptPanel } from "../TranscriptPanel/TranscriptPanel";
 import { SettingsPanel } from "../SettingsPanel/SettingsPanel";
 import { ExportModal } from "../ExportPanel/ExportModal";
 import { DiagPanel } from "../DiagPanel/DiagPanel";
+import { StatusBar } from "./StatusBar";
 import { Button } from "../ui/Button";
 import { useLiveTranscription } from "../../hooks/useLiveTranscription";
 import { useAutoSave } from "../../hooks/useAutoSave";
@@ -206,6 +207,8 @@ export function MainLayout() {
           </div>
           <DiagPanel />
         </div>
+
+        <StatusBar />
       </main>
 
       {/* Panels (slide over) */}

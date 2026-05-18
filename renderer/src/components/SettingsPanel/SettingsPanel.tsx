@@ -4,7 +4,38 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, useEffect, useRef } from "react";
 import { useStore } from "../../store/transcriptStore";
 import { updateSettings, listModels, openModelDownloadSocket } from "../../api/client";
+import { useOllamaStatus } from "../../hooks/useOllamaStatus";
+import type { OllamaStatus } from "../../hooks/useOllamaStatus";
 import type { ModelInfo } from "../../types";
+
+function OllamaStatusBadge({ status }: { status: OllamaStatus }) {
+  const { phase, message, pct } = status;
+
+  const dot =
+    phase === "ready"    ? "bg-green-500" :
+    phase === "error"    ? "bg-red-500"   :
+    phase === "pulling"  ? "bg-yellow-400 animate-pulse" :
+                           "bg-slate-500 animate-pulse";
+
+  return (
+    <div className="mt-2 rounded-lg bg-surface-raised border border-border/40 px-3 py-2 space-y-1">
+      <div className="flex items-center gap-2">
+        <span className={`w-2 h-2 rounded-full flex-shrink-0 ${dot}`} />
+        <span className="text-[11px] text-slate-400 leading-tight">{message}</span>
+      </div>
+      {phase === "pulling" && pct !== undefined && (
+        <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+          {/* CSS custom property drives width via .model-dl-bar { width: var(--dl-pct) } */}
+          {/* eslint-disable-next-line react/forbid-dom-props */}
+          <div
+            className="model-dl-bar h-full rounded-full bg-yellow-400 transition-all duration-300"
+            style={{ "--dl-pct": `${pct}%` } as React.CSSProperties}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
 
 const MODELS = [
   { id: "large-v3",       label: "Large v3 (Best accuracy)" },
@@ -27,14 +58,17 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Select({ value, onChange, options }: {
+function Select({ value, onChange, options, title }: {
   value: string;
   onChange: (v: string) => void;
   options: { id: string; label: string }[];
+  title: string;
 }) {
   return (
     <select
       value={value}
+      title={title}
+      aria-label={title}
       onChange={(e) => onChange(e.target.value)}
       className="w-full bg-surface-raised border border-border/60 rounded-lg px-3 py-2 text-sm text-slate-300 focus:outline-none focus:ring-1 focus:ring-accent"
     >
@@ -50,6 +84,10 @@ function Toggle({ value, onChange, label }: { value: boolean; onChange: (v: bool
     <label className="flex items-center justify-between cursor-pointer">
       <span className="text-sm text-slate-300">{label}</span>
       <button
+        type="button"
+        title={label}
+        aria-label={label}
+        aria-pressed={value ? "true" : "false"}
         onClick={() => onChange(!value)}
         className={`relative w-9 h-5 rounded-full transition-colors duration-200 focus:outline-none ${value ? "bg-accent" : "bg-slate-700"}`}
       >
@@ -134,6 +172,7 @@ function ModelRow({ model, isSelected }: { model: ModelInfo; isSelected: boolean
 
       {isDownloading && (
         <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+          {/* eslint-disable-next-line react/forbid-dom-props */}
           <div
             className="model-dl-bar h-full rounded-full bg-accent transition-all duration-300"
             style={{ "--dl-pct": `${dl!.pct}%` } as React.CSSProperties}
@@ -153,6 +192,7 @@ function ModelRow({ model, isSelected }: { model: ModelInfo; isSelected: boolean
 }
 
 export function SettingsPanel() {
+  const ollamaStatus = useOllamaStatus();
   const { settingsOpen, toggleSettings, settings, setSettings } = useStore((s) => ({
     settingsOpen: s.settingsOpen, toggleSettings: s.toggleSettings,
     settings: s.settings, setSettings: s.setSettings,
@@ -185,7 +225,7 @@ export function SettingsPanel() {
             {/* Header */}
             <div className="flex items-center justify-between px-5 py-4 border-b border-border">
               <h2 className="font-semibold text-slate-200">Settings</h2>
-              <button onClick={toggleSettings} className="text-slate-500 hover:text-slate-300 transition-colors">
+              <button type="button" title="Close settings" aria-label="Close settings" onClick={toggleSettings} className="text-slate-500 hover:text-slate-300 transition-colors">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -195,6 +235,7 @@ export function SettingsPanel() {
 
               <SectionTitle>Model</SectionTitle>
               <Select
+                title="Whisper model"
                 value={settings.model}
                 onChange={(v) => patch("model", v)}
                 options={MODELS}
@@ -209,8 +250,9 @@ export function SettingsPanel() {
               )}
 
               <SectionTitle>Transcription</SectionTitle>
-              <label className="text-xs text-slate-500">Beam Size (higher = more accurate)</label>
+              <label htmlFor="beam-size" className="text-xs text-slate-500">Beam Size (higher = more accurate)</label>
               <input
+                id="beam-size"
                 type="range" min={1} max={10} step={1}
                 value={settings.beam_size}
                 onChange={(e) => patch("beam_size", Number(e.target.value))}
@@ -220,6 +262,7 @@ export function SettingsPanel() {
 
               <SectionTitle>Audio</SectionTitle>
               <Select
+                title="Noise reduction"
                 value={settings.noise_reduction}
                 onChange={(v) => patch("noise_reduction", v)}
                 options={NOISE_OPTS}
@@ -238,6 +281,7 @@ export function SettingsPanel() {
                 {["nastaliq", "roman"].map((s) => (
                   <button
                     key={s}
+                    type="button"
                     onClick={() => patch("urdu_script", s)}
                     className={`flex-1 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                       settings.urdu_script === s
@@ -265,11 +309,13 @@ export function SettingsPanel() {
                 label="LLM correction (Ollama)"
               />
               <p className="text-[11px] text-slate-600 mt-1">
-                Fixes contextual ASR errors using a local Ollama model. Requires <code className="text-slate-500">ollama serve</code> and <code className="text-slate-500">qwen2.5:7b</code>.
+                Fixes contextual ASR errors using a local Ollama model (qwen2.5:7b). Starts automatically with the app.
               </p>
+              <OllamaStatusBadge status={ollamaStatus} />
 
               <SectionTitle>Domain</SectionTitle>
               <Select
+                title="Domain context"
                 value={settings.domain}
                 onChange={(v) => patch("domain", v)}
                 options={[

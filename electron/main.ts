@@ -9,7 +9,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import * as fs from "fs";
 import * as path from "path";
-import { startPythonServer, stopPythonServer, startOllama, ensureOllamaModel } from "./pythonServer";
+import { startPythonServer, stopPythonServer, startOllama, ensureOllamaModel, replayOllamaStatus, getOllamaStatus } from "./pythonServer";
 
 // Handle Squirrel startup events on Windows
 if (require("electron-squirrel-startup")) app.quit();
@@ -82,6 +82,13 @@ async function createWindow(): Promise<void> {
     return { action: "deny" };
   });
 
+  // Once the renderer finishes loading, replay the last Ollama status so the
+  // status bar gets the correct state even if Ollama finished before this window
+  // existed (all broadcast() calls during startup would have gone to zero windows).
+  mainWindow.webContents.on("did-finish-load", () => {
+    if (mainWindow) replayOllamaStatus(mainWindow);
+  });
+
   mainWindow.on("closed", () => { mainWindow = null; });
 }
 
@@ -102,6 +109,14 @@ app.on("will-quit", () => stopPythonServer());
 // ── IPC handlers ──────────────────────────────────────────────────────────────
 
 ipcMain.handle("get-api-base", () => apiBaseReady);
+
+// Renderer calls this once on mount to get current Ollama status immediately,
+// without waiting for the next broadcast event.
+ipcMain.handle("get-ollama-status", () => {
+  const s = getOllamaStatus();
+  console.log("[ipc] get-ollama-status →", s.phase, s.message);
+  return s;
+});
 
 ipcMain.on("get-version", (event) => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires

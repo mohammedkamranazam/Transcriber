@@ -2,26 +2,79 @@
  * Manages the lifecycle of the Python FastAPI backend and Ollama service.
  *
  * On startup:
- *   1. Start Ollama (ollama serve) if not already running
- *   2. Start the Python FastAPI server
- *   3. Trigger background pre-warm of VAD + Whisper models
+ *   1. Ensure Ollama is installed (auto-install if missing)
+ *   2. Start Ollama (ollama serve) if not already running
+ *   3. Pull the qwen2.5:7b model if not already downloaded
+ *   4. Start the Python FastAPI server
+ *   5. Trigger background pre-warm of VAD + Whisper models
  *
  * On quit:
  *   - Kill the Python server (Ollama is a system service; leave it running)
+ *
+ * Status events are broadcast to all renderer windows via IPC so the UI can
+ * display a live indicator without polling.
  */
-import { ChildProcess, exec, spawn } from "child_process";
+import { ChildProcess, exec, execFile, spawn } from "child_process";
 import * as net from "net";
 import * as path from "path";
 import * as http from "http";
-import { app } from "electron";
+import * as https from "https";
+import * as fs from "fs";
+import * as os from "os";
+import { app, BrowserWindow } from "electron";
 
 let serverProcess: ChildProcess | null = null;
 let ollamaProcess: ChildProcess | null = null;
 let serverPort: number | null = null;
 
+// ── Status broadcast ──────────────────────────────────────────────────────────
+
+export type OllamaPhase =
+  | "checking"
+  | "installing"
+  | "starting"
+  | "pulling"
+  | "ready"
+  | "error";
+
+export interface OllamaStatus {
+  phase:   OllamaPhase;
+  message: string;
+  /** 0–100 during pull, undefined otherwise */
+  pct?:    number;
+}
+
+// Last known status — re-sent to any window that loads after the initial events
+let _lastStatus: OllamaStatus = { phase: "checking", message: "Checking Ollama…" };
+
+function broadcast(status: OllamaStatus) {
+  _lastStatus = status;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send("ollama-status", status);
+    }
+  }
+}
+
+/**
+ * Send the cached last status to a specific window.
+ * Called from main.ts both on did-finish-load and in response to the
+ * "get-ollama-status" IPC pull so the renderer always gets the current state
+ * regardless of whether it mounted before or after the broadcast.
+ */
+export function replayOllamaStatus(win: BrowserWindow) {
+  if (!win.isDestroyed()) {
+    win.webContents.send("ollama-status", _lastStatus);
+  }
+}
+
+/** Return the current status synchronously (used by ipcMain.handle). */
+export function getOllamaStatus(): OllamaStatus {
+  return _lastStatus;
+}
+
 // ── Utilities ─────────────────────────────────────────────────────────────────
 
-/** Find a free TCP port on localhost. */
 function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -33,7 +86,6 @@ function findFreePort(): Promise<number> {
   });
 }
 
-/** Wait until a TCP port is accepting connections (max `timeoutMs`). */
 function waitForPort(port: number, host = "127.0.0.1", timeoutMs = 30_000): Promise<void> {
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + timeoutMs;
@@ -49,7 +101,6 @@ function waitForPort(port: number, host = "127.0.0.1", timeoutMs = 30_000): Prom
   });
 }
 
-/** Check whether a URL responds with HTTP 2xx (fire-and-forget friendly). */
 function httpGet(url: string, timeoutMs = 3000): Promise<boolean> {
   return new Promise((resolve) => {
     const req = http.get(url, { timeout: timeoutMs }, (res) => {
@@ -61,22 +112,39 @@ function httpGet(url: string, timeoutMs = 3000): Promise<boolean> {
   });
 }
 
-/** Find the ollama binary: PATH first, then common install locations. */
+/** Download a URL to a local file path. Returns when complete. */
+function downloadFile(url: string, dest: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const file = fs.createWriteStream(dest);
+    const get = url.startsWith("https") ? https.get : http.get;
+    get(url, (res) => {
+      if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        file.close();
+        fs.unlink(dest, () => {});
+        return downloadFile(res.headers.location!, dest).then(resolve).catch(reject);
+      }
+      if (!res.statusCode || res.statusCode >= 400) {
+        file.close();
+        return reject(new Error(`HTTP ${res.statusCode} downloading ${url}`));
+      }
+      res.pipe(file);
+      file.on("finish", () => file.close(() => resolve()));
+      file.on("error", (e) => { fs.unlink(dest, () => {}); reject(e); });
+    }).on("error", reject);
+  });
+}
+
+// ── Ollama binary location ────────────────────────────────────────────────────
+
 function ollamaExe(): string {
-  // On packaged app, check bundled copy first
   if (app.isPackaged) {
     const bundled = path.join(
-      process.resourcesPath,
-      "bin",
+      process.resourcesPath, "bin",
       process.platform === "win32" ? "ollama.exe" : "ollama",
     );
-    try {
-      require("fs").accessSync(bundled);
-      return bundled;
-    } catch { /* fall through */ }
+    try { fs.accessSync(bundled); return bundled; } catch { /* fall through */ }
   }
 
-  // Common install locations (macOS + Windows)
   const candidates =
     process.platform === "win32"
       ? [
@@ -84,49 +152,146 @@ function ollamaExe(): string {
           path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Ollama", "ollama.exe"),
         ]
       : [
-          "/opt/homebrew/bin/ollama",   // Apple Silicon Homebrew
-          "/usr/local/bin/ollama",      // Intel Homebrew / Linux
+          "/opt/homebrew/bin/ollama",
+          "/usr/local/bin/ollama",
           "/usr/bin/ollama",
         ];
 
   for (const p of candidates) {
-    try { require("fs").accessSync(p); return p; } catch { /* continue */ }
+    try { fs.accessSync(p); return p; } catch { /* continue */ }
   }
 
-  // Fall back to PATH
-  return "ollama";
+  return "ollama";   // hope it's on PATH
 }
 
-/** Resolve the Python executable: bundled frozen binary or venv python3. */
-function pythonExe(): string {
-  if (app.isPackaged) {
-    // PyInstaller onedir: python-backend/transcriber-server/transcriber-server
-    const exeName = process.platform === "win32" ? "transcriber-server.exe" : "transcriber-server";
-    return path.join(
-      process.resourcesPath,
-      "python-backend",
-      "transcriber-server",   // onedir folder name
-      exeName,                 // executable inside it
-    );
+/** True if the ollama binary exists and is executable right now. */
+function ollamaInstalled(): boolean {
+  const exe = ollamaExe();
+  if (exe === "ollama") {
+    // Check PATH explicitly
+    try {
+      require("child_process").execFileSync(exe, ["--version"], { timeout: 3000, stdio: "ignore" });
+      return true;
+    } catch { return false; }
   }
-  return path.join(__dirname, "..", "..", ".venv", "bin", "python3");
+  try { fs.accessSync(exe, fs.constants.X_OK); return true; } catch { return false; }
 }
 
-// ── Ollama ────────────────────────────────────────────────────────────────────
+// ── Ollama auto-install ───────────────────────────────────────────────────────
 
 /**
- * Ensure Ollama is running.
- * - If already listening on :11434, do nothing.
- * - Otherwise spawn `ollama serve` and wait up to 15 s for it to bind.
+ * Install Ollama automatically:
+ *   macOS  — downloads the official .pkg and runs `installer -pkg … -target /`
+ *   Windows — downloads OllamaSetup.exe and runs it silently (/SILENT /NORESTART)
+ *   Linux  — runs the official install script via curl | sh
+ *
+ * Broadcasts status events throughout.
+ */
+async function installOllama(): Promise<void> {
+  broadcast({ phase: "installing", message: "Downloading Ollama…" });
+
+  const tmpDir = os.tmpdir();
+
+  if (process.platform === "darwin") {
+    const pkgPath = path.join(tmpDir, "Ollama-mac.dmg");
+    const dlUrl   = "https://ollama.com/download/Ollama-darwin.zip";
+    const zipPath = path.join(tmpDir, "Ollama-darwin.zip");
+
+    broadcast({ phase: "installing", message: "Downloading Ollama for macOS…" });
+    try {
+      await downloadFile(dlUrl, zipPath);
+    } catch (e) {
+      throw new Error(`Failed to download Ollama: ${e}`);
+    }
+
+    broadcast({ phase: "installing", message: "Installing Ollama…" });
+    await new Promise<void>((resolve, reject) => {
+      // Unzip into /Applications
+      execFile("unzip", ["-o", zipPath, "-d", "/Applications"], (err) => {
+        fs.unlink(zipPath, () => {});
+        if (err) return reject(new Error(`unzip failed: ${err.message}`));
+        resolve();
+      });
+    });
+
+    // After unzip, the CLI lives inside the app bundle — symlink to /usr/local/bin
+    const cliSrc = "/Applications/Ollama.app/Contents/Resources/ollama";
+    const cliDst = "/usr/local/bin/ollama";
+    try {
+      if (!fs.existsSync(cliDst)) {
+        fs.symlinkSync(cliSrc, cliDst);
+      }
+    } catch {
+      // /usr/local/bin may need sudo — try without; ollamaExe() will find app bundle path
+    }
+
+  } else if (process.platform === "win32") {
+    const setupPath = path.join(tmpDir, "OllamaSetup.exe");
+    const dlUrl = "https://ollama.com/download/OllamaSetup.exe";
+
+    broadcast({ phase: "installing", message: "Downloading Ollama installer for Windows…" });
+    try {
+      await downloadFile(dlUrl, setupPath);
+    } catch (e) {
+      throw new Error(`Failed to download Ollama: ${e}`);
+    }
+
+    broadcast({ phase: "installing", message: "Running Ollama installer…" });
+    await new Promise<void>((resolve, reject) => {
+      execFile(setupPath, ["/SILENT", "/NORESTART"], (err) => {
+        fs.unlink(setupPath, () => {});
+        if (err) return reject(new Error(`Ollama installer failed: ${err.message}`));
+        resolve();
+      });
+    });
+
+  } else {
+    // Linux — curl | sh
+    broadcast({ phase: "installing", message: "Installing Ollama via install script…" });
+    await new Promise<void>((resolve, reject) => {
+      exec("curl -fsSL https://ollama.com/install.sh | sh", (err, _stdout, stderr) => {
+        if (err) return reject(new Error(`Ollama install script failed: ${stderr}`));
+        resolve();
+      });
+    });
+  }
+
+  broadcast({ phase: "installing", message: "Ollama installed." });
+}
+
+// ── Ollama service ────────────────────────────────────────────────────────────
+
+/**
+ * Ensure Ollama is installed and running.
+ * Auto-installs if missing; starts `ollama serve` if not already listening.
  */
 export async function startOllama(): Promise<void> {
+  broadcast({ phase: "checking", message: "Checking Ollama…" });
+
+  // If already running, nothing to do — broadcast "starting" so the status bar
+  // moves off "checking" while the model check runs in ensureOllamaModel.
   const already = await httpGet("http://127.0.0.1:11434/api/tags");
   if (already) {
     console.log("[ollama] Already running.");
+    broadcast({ phase: "starting", message: "Ollama running — checking model…" });
     return;
   }
 
+  // Check if installed; auto-install if not
+  if (!ollamaInstalled()) {
+    console.log("[ollama] Not installed — starting auto-install");
+    try {
+      await installOllama();
+    } catch (e) {
+      const msg = `Ollama install failed: ${e}`;
+      console.error(`[ollama] ${msg}`);
+      broadcast({ phase: "error", message: msg });
+      return;
+    }
+  }
+
   const exe = ollamaExe();
+  broadcast({ phase: "starting", message: "Starting Ollama service…" });
   console.log(`[ollama] Starting: ${exe} serve`);
 
   ollamaProcess = spawn(exe, ["serve"], {
@@ -141,50 +306,96 @@ export async function startOllama(): Promise<void> {
   ollamaProcess.stderr?.on("data", (d: Buffer) =>
     console.log("[ollama]", d.toString().trim()),
   );
-  ollamaProcess.on("exit", (code) =>
-    console.log(`[ollama] exited (code ${code})`),
-  );
+  ollamaProcess.on("exit", (code) => {
+    console.log(`[ollama] exited (code ${code})`);
+    if (code !== 0 && code !== null) {
+      broadcast({ phase: "error", message: `Ollama exited unexpectedly (code ${code})` });
+    }
+  });
 
   try {
-    await waitForPort(11434, "127.0.0.1", 15_000);
+    await waitForPort(11434, "127.0.0.1", 20_000);
     console.log("[ollama] Ready on :11434");
   } catch {
-    console.warn("[ollama] Did not start in time — LLM correction will be unavailable");
+    broadcast({ phase: "error", message: "Ollama did not start in time" });
+    console.warn("[ollama] Did not start in time");
   }
 }
 
 /**
- * Pull the qwen2.5:7b model if it isn't already downloaded.
- * Runs as a fire-and-forget background task so it never blocks startup.
+ * Ensure the qwen2.5:7b model is downloaded.
+ * Streams pull progress as status events. Resolves when model is ready.
  */
-export function ensureOllamaModel(model = "qwen2.5:7b"): void {
+export async function ensureOllamaModel(model = "qwen2.5:7b"): Promise<void> {
   const exe = ollamaExe();
-  // `ollama show` exits 0 if the model is present, non-zero if missing
-  exec(`"${exe}" show ${model}`, (err) => {
-    if (!err) {
-      console.log(`[ollama] Model ${model} already present.`);
-      return;
-    }
-    console.log(`[ollama] Pulling ${model} in background…`);
+  console.log(`[ollama] ensureOllamaModel: exe=${exe} model=${model}`);
+
+  // Check if model is already present — use execFile to avoid shell quoting issues
+  const alreadyPresent = await new Promise<boolean>((resolve) => {
+    execFile(exe, ["show", model], { timeout: 10_000 }, (err, stdout, stderr) => {
+      console.log(`[ollama] show ${model}: err=${err?.message ?? "none"} stdout=${stdout.slice(0,80)}`);
+      resolve(!err);
+    });
+  });
+
+  if (alreadyPresent) {
+    console.log(`[ollama] Model ${model} already present.`);
+    broadcast({ phase: "ready", message: `Ollama ready · ${model}` });
+    return;
+  }
+
+  console.log(`[ollama] Pulling ${model}…`);
+  broadcast({ phase: "pulling", message: `Downloading ${model}…`, pct: 0 });
+
+  await new Promise<void>((resolve) => {
     const pull = spawn(exe, ["pull", model], {
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env },
     });
-    pull.stdout?.on("data", (d: Buffer) =>
-      console.log("[ollama pull]", d.toString().trim()),
-    );
+
+    pull.stdout?.on("data", (d: Buffer) => {
+      const line = d.toString().trim();
+      console.log("[ollama pull]", line);
+
+      // Parse "pulling … XX%" or "downloading … XX MB / YY MB"
+      const pctMatch = line.match(/(\d+(?:\.\d+)?)\s*%/);
+      if (pctMatch) {
+        const pct = parseFloat(pctMatch[1]);
+        broadcast({ phase: "pulling", message: `Downloading ${model} — ${pct.toFixed(0)}%`, pct });
+      }
+    });
+
     pull.stderr?.on("data", (d: Buffer) =>
       console.log("[ollama pull]", d.toString().trim()),
     );
-    pull.on("exit", (code) =>
-      console.log(`[ollama pull] ${model} done (code ${code})`),
-    );
+
+    pull.on("exit", (code) => {
+      console.log(`[ollama pull] ${model} done (code ${code})`);
+      if (code === 0) {
+        broadcast({ phase: "ready", message: `Ollama ready · ${model}` });
+      } else {
+        broadcast({ phase: "error", message: `Failed to download ${model} (code ${code})` });
+      }
+      resolve();
+    });
   });
 }
 
 // ── Python FastAPI server ─────────────────────────────────────────────────────
 
-/** Start the FastAPI server and return the port it's listening on. */
+function pythonExe(): string {
+  if (app.isPackaged) {
+    const exeName = process.platform === "win32" ? "transcriber-server.exe" : "transcriber-server";
+    return path.join(
+      process.resourcesPath,
+      "python-backend",
+      "transcriber-server",
+      exeName,
+    );
+  }
+  return path.join(__dirname, "..", "..", ".venv", "bin", "python3");
+}
+
 export async function startPythonServer(): Promise<number> {
   if (serverPort) return serverPort;
 
@@ -223,16 +434,11 @@ export async function startPythonServer(): Promise<number> {
   serverPort = port;
   console.log(`[python] Server ready on port ${port}`);
 
-  // Trigger background pre-warm of VAD + Whisper models (non-blocking)
   triggerPreWarm(port);
 
   return port;
 }
 
-/**
- * Tell the Python server to pre-load VAD and the default Whisper model
- * so the first transcription doesn't stall. Fire-and-forget.
- */
 function triggerPreWarm(port: number): void {
   console.log("[python] Triggering model pre-warm…");
   http
@@ -245,7 +451,6 @@ function triggerPreWarm(port: number): void {
 
 // ── Teardown ──────────────────────────────────────────────────────────────────
 
-/** Kill the Python server. Called on app quit. */
 export function stopPythonServer(): void {
   if (serverProcess && !serverProcess.killed) {
     console.log("[python] Stopping server…");
@@ -253,7 +458,6 @@ export function stopPythonServer(): void {
     serverProcess = null;
     serverPort    = null;
   }
-  // Stop ollama only if we launched it (not if it was already running)
   if (ollamaProcess && !ollamaProcess.killed) {
     console.log("[ollama] Stopping…");
     ollamaProcess.kill("SIGTERM");

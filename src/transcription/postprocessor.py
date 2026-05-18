@@ -67,7 +67,9 @@ _BISMILLAH_RE = re.compile(
 
 # Common Quranic opening markers beyond bismillah
 _QURAN_MARKERS_RE = re.compile(
-    r"(الم\b|الر\b|المر\b|حم\b|طه\b|يس\b|ص\b|ق\b|ن\b"       # muqattaat
+    # Muqattaat: ALL must be isolated tokens (preceded/followed by whitespace or start/end).
+    # Arabic \b is unreliable — "الم" appears inside "عالم", "حم" inside "رحم" etc.
+    r"((?<!\S)(?:الم|الر|المر|عسق|كهيعص|حم|طه|يس|ص|ق|ن)(?!\S)"
     r"|إِنَّا\s+أَعْطَيْنَاكَ"                                  # Al-Kawthar
     r"|قُلْ\s+هُوَ\s+اللَّهُ"                                   # Al-Ikhlas
     r"|قُلْ\s+أَعُوذُ"                                          # Al-Falaq/An-Nas
@@ -83,10 +85,12 @@ _TASHKEEL_MIN_COUNT     = 6    # must have at least this many diacritics (raised
 # Phrases that appear in any Arabic Islamic speech — NOT Quran-specific.
 # Prevent tashkeel heuristic from tagging them as Quran.
 _NON_QURAN_PHRASES_RE = re.compile(
-    r"(صلى\s*الله\s*عليه|رحمه\s*الله|رضي\s*الله|رحمهم\s*الله"
+    r"(صلى\s*الله\s*عليه|رحمه?\s*الله|رضي\s*الله|رحمهم\s*الله"
     r"|قال\s+[ا-ي]|ابن\s+[ا-ي]|بن\s+[ا-ي]|العلماء|الأمة|الدنيا)",
     re.UNICODE,
 )
+# Latin characters indicate code-switching — Quran is never mixed with Latin
+_LATIN_RE = re.compile(r"[A-Za-z]{3,}", re.UNICODE)
 
 # ── Post-processor ────────────────────────────────────────────────────────────
 
@@ -190,6 +194,10 @@ def _has_quranic_profile(text: str) -> bool:
     many false-positive Quran tags on Hadith and scholarly quotes.
     """
     if not text:
+        return False
+
+    # Quran is never mixed with Latin script — code-switched segments aren't Quran
+    if _LATIN_RE.search(text):
         return False
 
     # Non-Quran phrases short-circuit — even if diacritics are present

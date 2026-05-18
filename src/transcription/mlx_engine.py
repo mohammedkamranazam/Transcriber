@@ -357,12 +357,19 @@ class MLXEngine:
         else:
             ar_thresh, ur_thresh, ratio_thresh = 0.25, 0.25, 0.8
 
+        # Malay/Indonesian/Javanese (ms/id/jv) share Arabic-script token distributions.
+        # When Whisper detects one of these in an Islamic lecture, sum their probs
+        # with ar_prob — they are effectively "Arabic script" signals.
+        _ARABIC_SCRIPT_LANGS = {"ms", "id", "jv", "su"}
+        ar_script_bonus = sum(lang_probs.get(l, 0.0) for l in _ARABIC_SCRIPT_LANGS)
+        ar_prob_eff = ar_prob + ar_script_bonus
+
         lock_lang: str | None = None
-        if ar_prob >= ar_thresh and ar_prob > en_prob * ratio_thresh:
+        if ar_prob_eff >= ar_thresh and ar_prob_eff > en_prob * ratio_thresh:
             lock_lang = "ar"
             logger.info(
-                f"    [MLX] Arabic detected (ar={ar_prob:.2f} en={en_prob:.2f} "
-                f"prior={prior_language!r}) — locking to lang='ar'"
+                f"    [MLX] Arabic detected (ar={ar_prob:.2f}+script={ar_script_bonus:.2f} "
+                f"en={en_prob:.2f} prior={prior_language!r}) — locking to lang='ar'"
             )
         elif ur_prob >= ur_thresh and ur_prob > en_prob * ratio_thresh:
             lock_lang = "ur"
@@ -437,6 +444,9 @@ class MLXEngine:
                     lang = "ur" if ur_p >= hi_p else "hi"
                 else:
                     lang = "ur"  # Islamic lecture default
+            # Malay/Indonesian script languages carry Arabic text — reclassify as ar
+            elif lang in ("ms", "id", "jv", "su"):
+                lang = "ar"
 
             # Fallback: if Whisper returned "en" but the decoded text is majority
             # Arabic characters, trust the text over the language token.
