@@ -1,0 +1,44 @@
+{
+  "name": "transcriber",
+  "version": "0.1.0",
+  "description": "Professional multilingual lecture transcription — English · Arabic · Urdu",
+  "main": ".vite/build/main.js",
+  "scripts": {
+    "start": "electron-forge start",
+    "dev": "electron-forge start",
+    "build": "electron-forge make",
+    "build:mac": "bash build-mac.sh",
+    "build:win": "powershell -ExecutionPolicy Bypass -File build-win.ps1",
+    "package": "electron-forge package",
+    "lint": "eslint renderer/src --ext .ts,.tsx"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "^7.11.1",
+    "@electron-forge/maker-dmg": "^7.11.1",
+    "@electron-forge/maker-squirrel": "^7.11.1",
+    "@electron-forge/maker-zip": "^7.11.1",
+    "@electron-forge/plugin-auto-unpack-natives": "^7.11.1",
+    "@electron-forge/plugin-vite": "^7.11.1",
+    "@types/node": "^22.0.0",
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.0",
+    "autoprefixer": "^10.4.20",
+    "electron": "^42.1.0",
+    "electron-squirrel-startup": "^1.0.1",
+    "postcss": "^8.4.45",
+    "tailwindcss": "^3.4.11",
+    "typescript": "^5.5.0",
+    "vite": "^5.4.0"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.56.0",
+    "clsx": "^2.1.1",
+    "framer-motion": "^11.5.0",
+    "lucide-react": "^0.441.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tailwind-merge": "^2.5.2",
+    "zustand": "^4.5.5"
+  }
+}

@@ -1,0 +1,44 @@
+# ── Core ASR ────────────────────────────────────────────────────────────────
+faster-whisper>=1.0.3
+ctranslate2>=4.0.0
+
+# ── Audio I/O ───────────────────────────────────────────────────────────────
+pydub>=0.25.1
+sounddevice>=0.4.7    # device enumeration + capture (PortAudio)
+soundcard>=0.4.3      # optional: loopback on Windows
+soundfile>=0.12.1
+
+# ── Signal processing ────────────────────────────────────────────────────────
+librosa>=0.10.2
+numpy>=1.26.0
+scipy>=1.13.0
+soxr>=0.3.7           # high-quality resampler used by librosa (soxr_hq)
+pyloudnorm>=0.1.1
+noisereduce>=3.0.0
+
+# ── VAD ─────────────────────────────────────────────────────────────────────
+silero-vad>=5.1.0
+torch>=2.3.0
+
+# ── Utilities ───────────────────────────────────────────────────────────────
+tqdm>=4.66.0
+rich>=13.7.0
+
+# ── API server ───────────────────────────────────────────────────────────────
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+pydantic>=2.6.0
+
+# ── Dev / test ───────────────────────────────────────────────────────────────
+pytest>=8.0.0
+pytest-cov>=5.0.0
+
+# ── Optional: aggressive noise reduction ─────────────────────────────────────
+# deepfilternet>=0.5.6
+
+# ── Optional: speaker diarization ────────────────────────────────────────────
+# pyannote.audio>=3.3.0
+
+# ── NOTE: ffmpeg must be installed separately ─────────────────────────────────
+# macOS:   brew install ffmpeg
+# Windows: https://ffmpeg.org/download.html  (add to PATH)

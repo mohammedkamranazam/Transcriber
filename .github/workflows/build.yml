@@ -1,0 +1,91 @@
+name: Build
+
+on:
+  push:
+    tags: ["v*"]          # trigger on version tags: git tag v1.0.0 && git push --tags
+  workflow_dispatch:       # or trigger manually from GitHub Actions UI
+
+jobs:
+  # ── macOS (Apple Silicon) ────────────────────────────────────────────────────
+  build-mac:
+    runs-on: macos-14      # M1 runner — required for MLX / Apple Silicon
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python deps
+        run: pip install -r requirements.txt pyinstaller
+
+      - name: Freeze Python backend
+        run: pyinstaller transcriber-server.spec --noconfirm
+
+      - name: Stage python-backend
+        run: |
+          mkdir -p python-backend
+          cp -r dist/transcriber-server python-backend/transcriber-server
+
+      - name: Install Node deps
+        run: npm ci
+
+      - name: Build DMG
+        run: npm run build
+        env:
+          # Skip code signing for now (unsigned apps still run, just show a warning)
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: Transcriber-mac
+          path: out/make/*.dmg
+
+  # ── Windows ──────────────────────────────────────────────────────────────────
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"    # 3.14 wheels not yet widely available on Windows
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python deps
+        run: pip install -r requirements.txt pyinstaller
+
+      - name: Freeze Python backend
+        run: pyinstaller transcriber-server-windows.spec --noconfirm
+
+      - name: Stage python-backend
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force python-backend
+          Copy-Item -Recurse dist\transcriber-server python-backend\transcriber-server
+
+      - name: Install Node deps
+        run: npm ci
+
+      - name: Build Windows installer
+        run: npm run build
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Transcriber-windows
+          path: out/make/squirrel.windows/**/*.exe
